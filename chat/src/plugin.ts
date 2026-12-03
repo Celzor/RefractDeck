@@ -9,6 +9,7 @@ import { Notifications } from "./actions/notifications";
 import { PushToMute } from "./actions/push-to-mute";
 import { PushToTalk } from "./actions/push-to-talk";
 import { Soundboard } from "./actions/soundboard";
+import { Speaking } from "./actions/speaking";
 import { Stream } from "./actions/stream";
 import { VoiceMode } from "./actions/voice-mode";
 import { refract } from "./refract";
@@ -28,6 +29,7 @@ streamDeck.actions.registerAction(new VoiceMode());
 streamDeck.actions.registerAction(new Camera());
 streamDeck.actions.registerAction(new Soundboard());
 streamDeck.actions.registerAction(new Notifications());
+streamDeck.actions.registerAction(new Speaking());
 
 // ---- the property inspectors ----
 //

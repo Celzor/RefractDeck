@@ -19,6 +19,8 @@ export type KeyView = {
 	state?: 0 | 1;
 	/** the title to show, or null for none; left out when the action never sets one */
 	title?: string | null;
+	/** a picture drawn for this moment, shown instead of the manifest's while the key is available */
+	picture?: string;
 };
 
 const logger = streamDeck.logger.createScope("Keys");
@@ -114,12 +116,18 @@ export abstract class RefractKey<TSettings extends JsonObject = JsonObject> exte
 				const want = this.wanted.get(id);
 				if (!want) return;
 				const shown = this.shown.get(id);
-				if (shown && shown.available === want.available && shown.state === want.state && shown.title === want.title) {
+				if (
+					shown &&
+					shown.available === want.available &&
+					shown.state === want.state &&
+					shown.title === want.title &&
+					shown.picture === want.picture
+				) {
 					return;
 				}
-				if (!shown || shown.available !== want.available) {
+				if (!shown || this.face(shown) !== this.face(want)) {
 					// no image hands the key back to the manifest's, or the one its owner chose
-					await action.setImage(want.available ? undefined : UNAVAILABLE_IMAGES[this.image]);
+					await action.setImage(this.face(want));
 				}
 				if (want.state !== undefined && (!shown || shown.state !== want.state)) await action.setState(want.state);
 				if (want.title !== undefined && (!shown || shown.title !== want.title)) {
@@ -132,6 +140,11 @@ export abstract class RefractKey<TSettings extends JsonObject = JsonObject> exte
 		} finally {
 			this.drawing.delete(id);
 		}
+	}
+
+	/** the image a view puts on the key; undefined for the manifest's */
+	private face(view: KeyView): string | undefined {
+		return view.available ? view.picture : UNAVAILABLE_IMAGES[this.image];
 	}
 }
 

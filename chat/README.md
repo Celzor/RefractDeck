@@ -1,8 +1,8 @@
 # RefractDeck
 
 A Stream Deck plugin that puts the Refract.Chat call bar on keys: join a voice channel, mute, deafen, camera, stream,
-soundboard, push to talk, and disconnect, with a key for your notifications. The keys follow the app, so a key shows
-muted whether you muted from the deck, the app or a hotkey.
+soundboard, push to talk, and disconnect, with a key for your notifications and one that shows who is talking. The keys
+follow the app, so a key shows muted whether you muted from the deck, the app or a hotkey.
 
 It works with the **Refract desktop app only**, on Windows and macOS. A browser tab running Refract cannot be
 controlled.
@@ -28,6 +28,7 @@ controlled.
 | Deafen        | Stops or starts hearing the call.                                        | Red while deafened                                   | in a call                                         |
 | Mute          | Mutes or unmutes the microphone.                                         | Red while muted                                      | in a call                                         |
 | Voice Mode    | Switches between Voice Activity and Push to Talk.                        | Which one is in use                                  | signed in                                         |
+| Who's Talking | Nothing: it is there to be looked at.                                    | The profile pictures of whoever is talking, overlapping when several are, with the name or how many | in a call, with a Refract that reports it |
 
 A key is dimmed while it cannot be used. Pressing it then shows the alert triangle, and the reason is in the log.
 
@@ -40,6 +41,11 @@ Stream never chooses what to share: it opens Refract's own screen share dialog, 
 A Soundboard key plays one sound, so a board is a folder or a page of them. As in Refract, a sound can only be played
 in a call in its own server, one at a time: pressing another key cuts the first sound off. Pressing a key again
 restarts its sound, or stops it if the key is set to.
+
+Who's Talking shows the call Refract is in, the only one whose voices Refract hears, and you in it too unless its
+settings leave you out. Each face stays a moment after its owner stops, so the key does not flicker between words, and
+faces keep their places in the order people began talking. Past three, the last place says how many more. Someone
+with no picture is shown by their initials, in the shape they chose for their picture, as Refract shows them.
 
 Notifications only ever knows two numbers, the ones on Refract's taskbar badge. Refract picks the conversation it
 opens, and opening it reads it, so pressing again moves on to the next one until the key goes dark.
@@ -80,7 +86,7 @@ npx streamdeck restart plugins.refract.chat
 | `npm run icons`    | redraws every key image (after changing `scripts/generate-icons.mjs`)                  |
 | `npm run mock`     | runs the stand-in for Refract                                                          |
 | `npm run check`    | checks a running Refract against the protocol                                          |
-| `npm run prompt`   | rebuilds `docs/REFRACT_PROMPT.md` (after changing the protocol or the brief)           |
+| `npm run prompt`   | rebuilds the briefs `docs/REFRACT_PROMPT*.md` (after changing the protocol or a brief) |
 
 The plugin's log is `plugins.refract.chat.sdPlugin/logs/plugins.refract.chat.0.log`.
 
@@ -92,7 +98,9 @@ file.
 
 With it running, the keys on the deck come alive. Join a channel, mute, hold push to talk, play a sound. Type `mute`,
 `deafen`, `camera`, `mode`, `stream`, `sound`, `message`, `mention`, `read`, `leave` or `signout` in its window to
-change things "in the app" and watch the keys follow. `quit` stops it and the keys dim again. Its AFK channel is one
+change things "in the app" and watch the keys follow. In a call, four pretend people are there with you: type
+`talk alice` (or `bob`, `cara`, `dan`, `me`) to start or stop one talking, or `chatter` to have them talk among
+themselves, and watch Who's Talking. `quit` stops it and the keys dim again. Its AFK channel is one
 where the soundboard may not be used, to see a Soundboard key dim.
 
 ## How it is put together
@@ -107,6 +115,7 @@ src/
     protocol.ts           the messages, and checking them
     channels.ts           the channel list for Join Channel
     sounds.ts             the sound list for Soundboard
+    speaking.ts           who Who's Talking shows, and the picture it draws of them
   generated/images.ts     the dimmed key images, written by npm run icons
 plugins.refract.chat.sdPlugin/
   manifest.json           the actions as Stream Deck sees them
@@ -119,6 +128,7 @@ docs/
   PROTOCOL.md             the contract between the plugin and Refract; sections 1 to 5 are word for word
                           the app's docs/local-control-protocol.md, so a change is made in both
   REFRACT_PROMPT.md       the brief Refract's side was built from
+  REFRACT_PROMPT_WHOS_TALKING.md   the brief for Refract's side of Who's Talking
 ```
 
 Third-party material is listed in [NOTICE.md](NOTICE.md).

@@ -52,6 +52,8 @@ export type RefractState = {
 	unread: number;
 	/** unread mentions, as the same badge counts them */
 	mentions: number;
+	/** the ids of the people the call shows as talking right now, in the order `people` lists them */
+	speaking: readonly string[];
 };
 
 export type RefractChannel = { id: number; name: string; category: string | null };
@@ -60,6 +62,22 @@ export type RefractServer = { id: number; name: string; channels: RefractChannel
 /** a soundboard sound, its id unique within its server only; its emoji only when a list can show it */
 export type RefractSound = { id: number; name: string; emoji: string | null; category: string | null };
 export type RefractSoundServer = { id: number; name: string; sounds: RefractSound[] };
+
+/** the shapes the app draws a profile picture in */
+export const AVATAR_SHAPES = ["circle", "square", "squircle", "hexagon"] as const;
+export type AvatarShape = (typeof AVATAR_SHAPES)[number];
+
+/** someone in the call, as the call shows them */
+export type RefractPerson = {
+	/** names them for as long as they stay in the call; nothing else is to be read into it */
+	id: string;
+	name: string;
+	/** this user */
+	self: boolean;
+	shape: AvatarShape;
+	/** a 96 pixel square PNG as a data: URL, already cut to `shape`; null when the app has none to give */
+	avatar: string | null;
+};
 
 /** the state shown while the app cannot be reached */
 export const OFFLINE_STATE: RefractState = Object.freeze({
@@ -75,6 +93,7 @@ export const OFFLINE_STATE: RefractState = Object.freeze({
 	soundboard: null,
 	unread: 0,
 	mentions: 0,
+	speaking: Object.freeze([]) as readonly string[],
 });
 
 /** the commands a client may send, each with its parameters */
@@ -140,6 +159,11 @@ const MAX_CHANNELS_PER_SERVER = 500;
 const MAX_SOUNDS_PER_SERVER = 200;
 const MAX_EMOJI_LENGTH = 32;
 const MAX_COUNT = 999_999;
+const MAX_PEOPLE = 100;
+const MAX_PERSON_ID_LENGTH = 64;
+const MAX_AVATAR_LENGTH = 65_536;
+/** a picture exactly as the protocol gives one; anything else (a link, another format) is never drawn */
+const AVATAR_PATTERN = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -167,6 +191,20 @@ function parseSoundboard(value: unknown): RefractSoundboard | null {
 /** a count of unread things: a whole number, or none */
 const count = (value: unknown): number => (isId(value) ? Math.min(value, MAX_COUNT) : 0);
 
+const isPersonId = (value: unknown): value is string =>
+	typeof value === "string" && value.length > 0 && value.length <= MAX_PERSON_ID_LENGTH;
+
+/** the people talking, by id: each once, and no more of them than can be in a call */
+function parseSpeaking(value: unknown): readonly string[] {
+	if (!Array.isArray(value)) return OFFLINE_STATE.speaking;
+	const ids = new Set<string>();
+	for (const id of value) {
+		if (ids.size >= MAX_PEOPLE) break;
+		if (isPersonId(id)) ids.add(id);
+	}
+	return [...ids];
+}
+
 /** the state in a `state` message, or null when it is not one */
 export function parseState(value: unknown): RefractState | null {
 	if (!isRecord(value)) return null;
@@ -183,6 +221,7 @@ export function parseState(value: unknown): RefractState | null {
 		soundboard: parseSoundboard(value.soundboard),
 		unread: count(value.unread),
 		mentions: count(value.mentions),
+		speaking: parseSpeaking(value.speaking),
 	};
 }
 
@@ -228,6 +267,32 @@ export function parseSoundServers(value: unknown): RefractSoundServer[] | null {
 	return servers;
 }
 
+/**
+ * The people in a `people` message, or null when it is not one. Someone with
+ * no usable id, or an id already listed, is left out; a picture that is not
+ * the protocol's PNG is dropped, leaving the person to be drawn without one.
+ */
+export function parsePeople(value: unknown): RefractPerson[] | null {
+	if (!Array.isArray(value)) return null;
+	const people: RefractPerson[] = [];
+	const ids = new Set<string>();
+	for (const entry of value) {
+		if (people.length >= MAX_PEOPLE) break;
+		if (!isRecord(entry) || !isPersonId(entry.id) || ids.has(entry.id)) continue;
+		ids.add(entry.id);
+		const avatar = entry.avatar;
+		people.push({
+			id: entry.id,
+			name: name(entry.name, "Someone"),
+			self: entry.self === true,
+			shape: (AVATAR_SHAPES as readonly unknown[]).includes(entry.shape) ? (entry.shape as AvatarShape) : "circle",
+			avatar:
+				typeof avatar === "string" && avatar.length <= MAX_AVATAR_LENGTH && AVATAR_PATTERN.test(avatar) ? avatar : null,
+		});
+	}
+	return people;
+}
+
 /** the code of a refused command, defaulting to "failed" for one this version does not know */
 export function parseErrorCode(value: unknown): RefractErrorCode {
 	return typeof value === "string" && ERROR_CODES.has(value) ? (value as RefractErrorCode) : "failed";
@@ -239,6 +304,7 @@ export type ServerMessage =
 	| { type: "state"; state: RefractState }
 	| { type: "channels"; servers: RefractServer[] }
 	| { type: "sounds"; servers: RefractSoundServer[] }
+	| { type: "people"; people: RefractPerson[] }
 	| { type: "result"; id: number; ok: true }
 	| { type: "result"; id: number; ok: false; error: RefractErrorCode; message: string | null };
 
@@ -272,6 +338,10 @@ export function parseServerMessage(text: string): ServerMessage | null {
 		case "sounds": {
 			const servers = parseSoundServers(value.servers);
 			return servers ? { type: "sounds", servers } : null;
+		}
+		case "people": {
+			const people = parsePeople(value.people);
+			return people ? { type: "people", people } : null;
 		}
 		case "result": {
 			if (!isId(value.id)) return null;

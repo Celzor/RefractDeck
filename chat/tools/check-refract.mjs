@@ -3,11 +3,11 @@
  * would meet it. For whoever is building local control into Refract.
  *
  *   node tools/check-refract.mjs            the checks, then exit (0 when all pass)
- *   node tools/check-refract.mjs --watch    then keep printing state as it changes
+ *   node tools/check-refract.mjs --watch    then keep printing every message as it arrives
  *   node tools/check-refract.mjs --file <path>   read another discovery file
  *
- * Nothing here changes the call or what the app shows: every command sent is
- * one the app must refuse, a release of a hold that was never taken, or a stop
+ * Watching, each person's picture is shown by its length. Nothing here changes
+ * the call or what the app shows: every command sent is one the app must refuse, a release of a hold that was never taken, or a stop
  * while no sound is playing. Start Refract, sign in, and switch local control
  * on first.
  */
@@ -137,6 +137,13 @@ socket.on("message", (data) => {
 	if (watch && message.type === "state") console.log(`state  ${JSON.stringify(message.state)}`);
 	if (watch && message.type === "channels") console.log(`channels  ${JSON.stringify(message.servers)}`);
 	if (watch && message.type === "sounds") console.log(`sounds  ${JSON.stringify(message.servers)}`);
+	if (watch && message.type === "people") {
+		// the pictures are long; their sizes say enough
+		const summary = Array.isArray(message.people)
+			? message.people.map((person) => ({ ...person, avatar: typeof person?.avatar === "string" ? `${person.avatar.length} characters` : person?.avatar }))
+			: message.people;
+		console.log(`people  ${JSON.stringify(summary)}`);
+	}
 });
 /** the first message matching, already received or yet to come; null after two seconds without one */
 function next(match, timeoutMs = 2000) {
@@ -168,6 +175,16 @@ if (state) {
 	for (const key of ["unread", "mentions"]) {
 		check(isId(state[key]), `state.${key} is a whole number, zero or more`, JSON.stringify(state[key]));
 	}
+	check(
+		Array.isArray(state.speaking) &&
+			state.speaking.every((id) => typeof id === "string" && id.length > 0 && id.length <= 64) &&
+			new Set(state.speaking).size === state.speaking.length,
+		"state.speaking is a list of ids, each once",
+		JSON.stringify(state.speaking),
+	);
+	if (state.call?.status !== "connected") {
+		check(Array.isArray(state.speaking) && state.speaking.length === 0, "nobody is speaking outside a connected call");
+	}
 	check("soundboard" in state, "state.soundboard is present (null when the soundboard cannot be used)");
 	if (state.soundboard) {
 		const soundboard = state.soundboard;
@@ -195,9 +212,11 @@ if (state) {
 			soundboard: null,
 			unread: 0,
 			mentions: 0,
+			speaking: [],
 		};
 		check(
-			Object.entries(expected).every(([key, value]) => state[key] === value),
+			JSON.stringify(Object.keys(expected).sort().map((key) => [key, state[key]])) ===
+				JSON.stringify(Object.entries(expected).sort(([a], [b]) => (a < b ? -1 : 1))),
 			"the signed-out state is exactly the one the protocol gives",
 		);
 	}
@@ -238,13 +257,18 @@ if (Array.isArray(servers)) {
 const soundsMessage = await next((message) => message.type === "sounds");
 const soundServers = soundsMessage?.servers;
 check(Array.isArray(soundServers), "sounds follows ready");
+const peopleMessage = await next((message) => message.type === "people");
+check(Array.isArray(peopleMessage?.people), "people follows ready");
 {
 	// by where each first appears: the state may change again before the lists have all arrived
 	const first = (type) => received.findIndex((message) => message.type === type);
 	check(
-		first("state") >= 0 && first("state") < first("channels") && first("channels") < first("sounds"),
-		"after ready come state, channels and sounds, in that order",
-		received.slice(0, 5).map((message) => message.type).join(" "),
+		first("state") >= 0 &&
+			first("state") < first("channels") &&
+			first("channels") < first("sounds") &&
+			first("sounds") < first("people"),
+		"after ready come state, channels, sounds and people, in that order",
+		received.slice(0, 6).map((message) => message.type).join(" "),
 	);
 }
 /** every sound listed, as the server and id that name it */
@@ -292,6 +316,70 @@ if (Array.isArray(soundServers)) {
 			soundServers.map((server) => server.id).join() === servers.map((server) => server.id).join(),
 			"sounds lists the same servers as channels, in the same order",
 		);
+	}
+}
+
+// ---- the people in the call ----
+
+/** what a picture's PNG says of itself: its width and height, or null when it is no PNG */
+function pngSize(avatar) {
+	const bytes = Buffer.from(avatar.slice("data:image/png;base64,".length), "base64");
+	const signature = "89504e470d0a1a0a";
+	if (bytes.length < 24 || bytes.subarray(0, 8).toString("hex") !== signature || bytes.toString("ascii", 12, 16) !== "IHDR") return null;
+	return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), colourType: bytes[25] };
+}
+
+const people = peopleMessage?.people;
+if (Array.isArray(people)) {
+	const SHAPES = ["circle", "square", "squircle", "hexagon"];
+	check(
+		people.every(
+			(person) =>
+				typeof person?.id === "string" &&
+				person.id.length > 0 &&
+				person.id.length <= 64 &&
+				typeof person.name === "string" &&
+				person.name.length > 0 &&
+				person.name.length <= 100 &&
+				typeof person.self === "boolean" &&
+				SHAPES.includes(person.shape),
+		),
+		"every person has an id, a name, self and a shape",
+	);
+	check(new Set(people.map((person) => person?.id)).size === people.length, "no two people share an id");
+	check(people.length <= 100, "at most 100 people");
+	const pictures = people.filter((person) => person?.avatar !== null);
+	check(
+		pictures.every(
+			(person) =>
+				typeof person.avatar === "string" &&
+				person.avatar.length <= 65536 &&
+				/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(person.avatar),
+		),
+		"every picture is a PNG data: URL of at most 65,536 characters, or null",
+	);
+	const sizes = pictures.map((person) => (typeof person.avatar === "string" ? pngSize(person.avatar) : null));
+	check(
+		sizes.every((size) => size && size.width === 96 && size.height === 96),
+		"every picture is a PNG 96 pixels square",
+		sizes.map((size) => (size ? `${size.width}x${size.height}` : "not a PNG")).join(" "),
+	);
+	check(
+		sizes.every((size) => size && (size.colourType === 4 || size.colourType === 6)),
+		"every picture has transparency, to be cut to its shape",
+	);
+	if (state?.call?.status === "connected") {
+		check(people.filter((person) => person?.self === true).length === 1, "in a connected call, exactly one person is this user");
+	} else {
+		check(people.length === 0, "nobody is listed outside a connected call");
+	}
+	if (Array.isArray(state?.speaking)) {
+		const ids = new Set(people.map((person) => person?.id));
+		check(state.speaking.every((id) => ids.has(id)), "everyone speaking is listed in people");
+	}
+	console.log(`      ${people.length} people, ${pictures.length} with a picture`);
+	if (state?.call?.status === "connected" && people.length < 2) {
+		console.log("      NOTE: join a call with someone else in it to check their picture and their talking");
 	}
 }
 

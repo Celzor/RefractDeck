@@ -18,6 +18,7 @@ import {
 	parseServerMessage,
 	type RefractCommandName,
 	type RefractCommands,
+	type RefractPerson,
 	type RefractServer,
 	type RefractSoundServer,
 	type RefractState,
@@ -51,6 +52,9 @@ export type RefractClientOptions = {
 
 type Pending = { resolve: () => void; reject: (error: RefractError) => void; timer: NodeJS.Timeout };
 
+/** the one empty list of people, so a caller can tell a list it has already seen by its identity */
+const NOBODY: readonly RefractPerson[] = Object.freeze([]);
+
 const HANDSHAKE_TIMEOUT_MS = 3000;
 const READY_TIMEOUT_MS = 5000;
 /** close codes the app uses to say why it hung up */
@@ -80,6 +84,8 @@ export class RefractClient {
 	private currentState: RefractState = OFFLINE_STATE;
 	private currentServers: readonly RefractServer[] = [];
 	private currentSounds: readonly RefractSoundServer[] = [];
+	/** null until the app reports people, which an app older than the message never does */
+	private currentPeople: readonly RefractPerson[] | null = null;
 	private currentAppVersion: string | null = null;
 
 	constructor(options: RefractClientOptions = {}) {
@@ -114,6 +120,16 @@ export class RefractClient {
 	/** the same servers with their soundboard sounds; none while not connected */
 	get sounds(): readonly RefractSoundServer[] {
 		return this.currentSounds;
+	}
+
+	/** the people in the call, with their pictures; none outside a connected call, or while not connected */
+	get people(): readonly RefractPerson[] {
+		return this.currentPeople ?? NOBODY;
+	}
+
+	/** whether the app reports who is in the call at all; an app older than that never does */
+	get reportsPeople(): boolean {
+		return this.currentPeople !== null;
 	}
 
 	get appVersion(): string | null {
@@ -264,6 +280,9 @@ export class RefractClient {
 			} else if (message.type === "sounds") {
 				this.currentSounds = message.servers;
 				this.emit();
+			} else if (message.type === "people") {
+				this.currentPeople = message.people;
+				this.emit();
 			} else {
 				const waiting = this.pending.get(message.id);
 				if (!waiting) return;
@@ -317,6 +336,7 @@ export class RefractClient {
 		this.currentState = OFFLINE_STATE;
 		this.currentServers = [];
 		this.currentSounds = [];
+		this.currentPeople = null;
 		this.currentAppVersion = null;
 		if (!changed) return;
 		if (wasConnected) this.logger?.info("Disconnected from Refract");

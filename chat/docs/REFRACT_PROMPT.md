@@ -30,6 +30,7 @@ From the Stream Deck, with the Refract desktop app running and signed in:
 | Deafen        | `setDeafen`                                          | `toggleDeafen`                                                                 |
 | Mute          | `setMute`                                            | `toggleMicrophone`                                                             |
 | Voice Mode    | `setInputMode`                                       | the microphone's right-click choice (`updateAudioSettings({ inputMode })`)     |
+| Who's Talking | `people`, `state.speaking`                           | the call's people and their speaking rings (`useCallPeople`); added later, see `REFRACT_PROMPT_WHOS_TALKING.md` |
 
 Every key also shows the app's current state, so the app must report state as it changes (`state`, `channels` and
 `sounds` messages), including changes made in the app's own window or by its hotkeys.
@@ -193,7 +194,8 @@ This is what the code looked like on `develop` when the plugin was written. Veri
 
 25. Settings, Desktop App: a switch named **Stream Deck Control**, off by default, with one or two sentences saying
     what it allows (other programs on this computer, such as a Stream Deck, can control your call, play soundboard
-    sounds, and see which voice channels and sounds you have and how many notifications are unread) and that it only
+    sounds, and see which voice channels and sounds you have, how many notifications are unread, and who is in your
+    call and talking) and that it only
     listens on this computer. It is stored with the other desktop settings, never in the account's preferences.
 26. The switch only appears in a desktop build that has the feature. A newer web frontend loaded in an older desktop
     build must not show it or throw (follow the `has…()` feature checks in `lib/electron.ts`).
@@ -201,7 +203,8 @@ This is what the code looked like on `develop` when the plugin was written. Veri
 ### What it must not do
 
 - Nothing beyond the protocol: no messages (not their text, who sent them, or where; two counts and no more), no
-  member lists, no account details, no tokens, no settings other than the input mode, no choice of what is shared.
+  member lists (only the people in this user's own call, as `people` gives them), no account details, no tokens, no
+  settings other than the input mode, no choice of what is shared.
 - Never play a sound the app's own soundboard would not let the user play right now.
 - Never listen on anything but `127.0.0.1`. Never accept a connection that names an `Origin`.
 - Never log the token. Never put it in a URL.
@@ -287,7 +290,7 @@ frontend.
 
 How a program on the same computer, such as the RefractDeck Stream Deck plugin, controls a call in the Refract.Chat
 desktop app: the buttons of the call bar (microphone, headphones, camera, soundboard, screen share, disconnect),
-joining a voice channel, and opening the newest unread conversation.
+joining a voice channel, and opening the newest unread conversation. It also learns who in the call is talking.
 
 The desktop app is the **server**; RefractDeck is a **client**. This document is the contract between them. Two
 programs in the RefractDeck repository follow it exactly and can be used to check either side:
@@ -349,8 +352,8 @@ A client opens `ws://127.0.0.1:<port>/` and sends one text message:
 
 `client` is for the app's log only and is optional.
 
-The app answers with `ready`, then the current `state`, then the current `channels`, then the current `sounds`, in
-that order:
+The app answers with `ready`, then the current `state`, then the current `channels`, then the current `sounds`, then
+the current `people`, in that order:
 
 ```json
 { "type": "ready", "version": 1, "app": { "name": "Refract.Chat", "version": "1.9.11" } }
@@ -382,8 +385,8 @@ It does the same after any refusal, whatever the status or close code: the file 
 
 ### 3. What the app reports
 
-Three messages: `state`, `channels` and `sounds`. Each carries a whole snapshot, never a difference. The app sends
-each after `ready`, and again whenever anything in it changes. Several changes close together may be sent as one
+Four messages: `state`, `channels`, `sounds` and `people`. Each carries a whole snapshot, never a difference. The app
+sends each after `ready`, and again whenever anything in it changes. Several changes close together may be sent as one
 message. A client ignores fields it does not know.
 
 #### `state`
@@ -403,7 +406,8 @@ message. A client ignores fields it does not know.
     "pushToMuteActive": false,
     "soundboard": { "serverId": 1, "playingSoundId": null },
     "unread": 4,
-    "mentions": 1
+    "mentions": 1,
+    "speaking": ["a41f0c"]
   }
 }
 ```
@@ -429,6 +433,13 @@ message. A client ignores fields it does not know.
 | `soundboard.playingSoundId` | whole number or `null`   | the sound of that server this user is playing into the call right now; `null` when none                    |
 | `unread`           | whole number, zero or more        | unread messages, as the app's taskbar or dock badge counts them (muted conversations left out)             |
 | `mentions`         | whole number, zero or more        | unread mentions, as the same badge counts them                                                             |
+| `speaking`         | array of strings                  | the `id`s of the `people` the call shows as talking right now, in the order `people` lists them; empty outside a connected call |
+
+`speaking` follows the call's speaking ring: someone is in it while the app lights their picture as talking, which
+it does while their voice is reaching the call and never while they are muted, and while their entrance sound plays.
+This user is in it too while they talk. Every `id` in it is one in the `people` the app sent last. It changes with
+every pause between words, so a client smooths it as it sees fit, and the app may send several changes close together
+as one message.
 
 `soundboard` is `null` outside a call, while the call is not `"connected"`, in a private call, and in a server voice
 channel where the user may not use the soundboard. It says nothing of whether the server has any sounds.
@@ -438,7 +449,7 @@ channel where the user may not use the soundboard. It says nothing of whether th
 While nobody is signed in, the page is still loading, or the window has been closed, the state is exactly:
 
 ```json
-{ "signedIn": false, "call": null, "muted": false, "deafened": false, "streaming": false, "camera": false, "inputMode": "voiceActivity", "pushToTalkActive": false, "pushToMuteActive": false, "soundboard": null, "unread": 0, "mentions": 0 }
+{ "signedIn": false, "call": null, "muted": false, "deafened": false, "streaming": false, "camera": false, "inputMode": "voiceActivity", "pushToTalkActive": false, "pushToMuteActive": false, "soundboard": null, "unread": 0, "mentions": 0, "speaking": [] }
 ```
 
 #### `channels`
@@ -487,6 +498,44 @@ The soundboard sounds of the signed-in user's servers, for a client to offer as 
 - A server's sounds may arrive a moment after the server itself, while the app is still loading them.
 - Empty (`"servers": []`) while `signedIn` is false.
 - Being listed does not mean a sound can be played now: that is `state.soundboard`.
+
+#### `people`
+
+The people in the call, with their pictures, for a client to show who is talking.
+
+```json
+{
+  "type": "people",
+  "people": [
+    { "id": "a41f0c", "name": "Alice", "self": false, "shape": "circle", "avatar": "data:image/png;base64,iVBORw0KGgo…" },
+    { "id": "77be12", "name": "Celzor", "self": true, "shape": "squircle", "avatar": null }
+  ]
+}
+```
+
+| Field    | Type                                                 | Meaning                                                                                       |
+| -------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `id`     | string, 1 to 64 characters                           | names the person for as long as they stay in the call; no two people listed share one        |
+| `name`   | string, 1 to 100 characters                          | as the call shows them: their nickname in the call's server, else their display name          |
+| `self`   | boolean                                              | true for this user, and for nobody else                                                       |
+| `shape`  | `"circle"`, `"square"`, `"squircle"`, `"hexagon"`    | the shape the app draws their picture in, as they chose it                                    |
+| `avatar` | string or `null`                                     | their picture, as described below; `null` when they have none, or the app could not make one |
+
+- Everyone in the call, this user included, while `call.status` is `"connected"`, in the order the app's call lists
+  them. Empty (`"people": []`) otherwise: outside a call, while it connects or reconnects, and while `signedIn` is
+  false.
+- `avatar` is a `data:image/png;base64,` URL of a PNG 96 pixels square: their picture as the app shows it in the
+  call, filling the square, cut to `shape` with everything outside the shape transparent. A picture that moves is
+  given as a still (a video's poster, an animation's first frame). At most 65,536 characters. A picture may arrive a
+  moment after its person, `null` until then, while the app is still making it. With `null` a client draws its own,
+  as the app draws initials for someone with no picture.
+- A client treats a `shape` it does not know as `"circle"`. The shapes are the app's own (`AVATAR_SHAPE_PATHS` in its
+  SDK), each filling a square.
+- At most 100 people.
+- Sent again when someone joins or leaves the call, or a name, shape or picture changes, and not when someone starts
+  or stops talking: that is `state.speaking`.
+- It names only the people in this user's own call, as the call shows them. A picture is always sent whole, never as
+  a link, so a client never has to fetch anything.
 
 ### 4. Commands
 
@@ -569,6 +618,9 @@ A client treats a code it does not know as `failed`.
 
 ### 5. Changes to this protocol
 
-`version` only changes when an existing client would misbehave. New `state` fields, new actions and new error codes
-are added without changing it: clients ignore fields they do not know, and the app answers an action it does not know
-with `unknown_action`.
+`version` only changes when an existing client would misbehave. New `state` fields, new messages, new actions and new
+error codes are added without changing it: clients ignore fields and messages they do not know, and the app answers an
+action it does not know with `unknown_action`.
+
+A client can tell an app that is older than a message by its absence: `people`, for one, always follows `sounds`
+after `ready` in an app that has it.

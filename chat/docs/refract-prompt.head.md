@@ -30,6 +30,7 @@ From the Stream Deck, with the Refract desktop app running and signed in:
 | Deafen        | `setDeafen`                                          | `toggleDeafen`                                                                 |
 | Mute          | `setMute`                                            | `toggleMicrophone`                                                             |
 | Voice Mode    | `setInputMode`                                       | the microphone's right-click choice (`updateAudioSettings({ inputMode })`)     |
+| Who's Talking | `people`, `state.speaking`                           | the call's people and their speaking rings (`useCallPeople`); added later, see `REFRACT_PROMPT_WHOS_TALKING.md` |
 
 Every key also shows the app's current state, so the app must report state as it changes (`state`, `channels` and
 `sounds` messages), including changes made in the app's own window or by its hotkeys.
@@ -193,7 +194,8 @@ This is what the code looked like on `develop` when the plugin was written. Veri
 
 25. Settings, Desktop App: a switch named **Stream Deck Control**, off by default, with one or two sentences saying
     what it allows (other programs on this computer, such as a Stream Deck, can control your call, play soundboard
-    sounds, and see which voice channels and sounds you have and how many notifications are unread) and that it only
+    sounds, and see which voice channels and sounds you have, how many notifications are unread, and who is in your
+    call and talking) and that it only
     listens on this computer. It is stored with the other desktop settings, never in the account's preferences.
 26. The switch only appears in a desktop build that has the feature. A newer web frontend loaded in an older desktop
     build must not show it or throw (follow the `has…()` feature checks in `lib/electron.ts`).
@@ -201,7 +203,8 @@ This is what the code looked like on `develop` when the plugin was written. Veri
 ### What it must not do
 
 - Nothing beyond the protocol: no messages (not their text, who sent them, or where; two counts and no more), no
-  member lists, no account details, no tokens, no settings other than the input mode, no choice of what is shared.
+  member lists (only the people in this user's own call, as `people` gives them), no account details, no tokens, no
+  settings other than the input mode, no choice of what is shared.
 - Never play a sound the app's own soundboard would not let the user play right now.
 - Never listen on anything but `127.0.0.1`. Never accept a connection that names an `Origin`.
 - Never log the token. Never put it in a URL.

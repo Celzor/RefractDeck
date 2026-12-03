@@ -18,6 +18,7 @@ export { RefractError } from "./protocol";
 export type {
 	RefractCommandName,
 	RefractCommands,
+	RefractPerson,
 	RefractServer,
 	RefractSoundServer,
 	RefractState,

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Who's Talking</title>
+		<script src="sdpi-components.js"></script>
+		<link rel="stylesheet" href="status.css" />
+	</head>
+
+	<body>
+		<!--
+			The key shows whoever is talking in the call Refract is in, you included unless this
+			is ticked. Refract only hears the call it is in, so that is the only one it can show.
+		-->
+		<sdpi-item label="You">
+			<sdpi-checkbox setting="hideSelf" label="Leave me out, and show only the others"></sdpi-checkbox>
+		</sdpi-item>
+
+		<div id="status" hidden><i></i><span></span></div>
+		<script src="status.js"></script>
+	</body>
+</html>

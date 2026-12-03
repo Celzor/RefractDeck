@@ -30,3 +30,6 @@ header is kept at the top of the file.
 
 `plugins.refract.chat.sdPlugin/imgs/plugin/icon.png` and `icon@2x.png` are the Refract.Chat desktop app's icon
 (`electron/assets/icon-512.png` in the Refract.Chat repository).
+
+The profile picture shapes in `src/refract/speaking.ts` are the app's own (`AVATAR_SHAPE_PATHS`, `sdk/src/avatarShapes.ts`
+in the Refract.Chat repository).

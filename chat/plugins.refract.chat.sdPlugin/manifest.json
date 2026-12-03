@@ -3,7 +3,7 @@
 	"Name": "RefractDeck",
 	"Version": "0.1.0.0",
 	"Author": "Celzor",
-	"Description": "Control your Refract.Chat call from Stream Deck: join a voice channel, mute, deafen, camera, stream, soundboard, push to talk, notifications and disconnect, with keys that follow the app.",
+	"Description": "Control your Refract.Chat call from Stream Deck: join a voice channel, mute, deafen, camera, stream, soundboard, push to talk, notifications and disconnect, with keys that follow the app, and a key that shows who is talking.",
 	"Category": "RefractDeck",
 	"CategoryIcon": "imgs/plugin/category-icon",
 	"Icon": "imgs/plugin/icon",
@@ -247,6 +247,24 @@
 					"Name": "Unread",
 					"Image": "imgs/actions/notifications/key-1",
 					"TitleAlignment": "bottom"
+				}
+			]
+		},
+		{
+			"Name": "Who's Talking",
+			"UUID": "plugins.refract.chat.speaking",
+			"Icon": "imgs/actions/speaking/icon",
+			"Tooltip": "Shows the profile pictures of whoever is talking in your call.",
+			"PropertyInspectorPath": "ui/speaking.html",
+			"Controllers": ["Keypad"],
+			"DisableAutomaticStates": true,
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Name": "Nobody talking",
+					"Image": "imgs/actions/speaking/key-0",
+					"TitleAlignment": "bottom",
+					"FontSize": 10
 				}
 			]
 		}

@@ -11,11 +11,19 @@
  *
  * While it runs, type a word and Enter to change things "in the app":
  *   mute | deafen | camera | mode | stream | sound | message | mention | read | leave | signout | signin | quit
+ *   talk <name> | chatter
  *
  * "sound" plays the first sound of the call's server as if it had been clicked
  * in the app, "message" and "mention" each add one unread, and "read" clears
  * them. The AFK channel is one where the soundboard may not be used, and the
  * two servers each have a sound with the id 1, as servers really can.
+ *
+ * Whatever channel is joined, four pretend people are in the call with you,
+ * each with a picture in another of the app's shapes, and one with none.
+ * "talk alice" (or bob, cara, dan, me) starts or stops one of them talking,
+ * and "chatter" has the others talk among themselves until it is typed again.
+ * You only count as talking while your microphone would send: unmuted, and
+ * with push to talk held or push to mute not.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -24,6 +32,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 
 import { WebSocketServer } from "ws";
 
@@ -76,6 +85,93 @@ const SOUNDS = [
 	},
 ];
 
+// ---- pretend profile pictures, made as the protocol gives them ----
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+	let c = n;
+	for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+	return c >>> 0;
+});
+
+function crc32(bytes) {
+	let c = 0xffffffff;
+	for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+	return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+	const chunk = Buffer.alloc(12 + data.length);
+	chunk.writeUInt32BE(data.length, 0);
+	chunk.write(type, 4, "ascii");
+	data.copy(chunk, 8);
+	chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + data.length)), 8 + data.length);
+	return chunk;
+}
+
+/** whether a point of a 96 pixel square is inside each shape, as near as a stand-in needs */
+const SHAPES = {
+	circle: (x, y) => (x - 48) ** 2 + (y - 48) ** 2 <= 48 ** 2,
+	square: () => true,
+	// the app's squircle is close to |x|^5 + |y|^5 = 1
+	squircle: (x, y) => Math.abs((x - 48) / 48) ** 5 + Math.abs((y - 48) / 48) ** 5 <= 1,
+	hexagon: (x, y) => Math.abs(x - 48) <= 48 && Math.abs(x - 48) / 2 + Math.abs(y - 48) <= 48,
+};
+
+/**
+ * A pretend profile picture as the protocol gives one: a PNG 96 pixels
+ * square, a head and shoulders on `colour`, cut to `shape` with the rest
+ * transparent, as a data: URL.
+ */
+export function pretendAvatar(colour, shape = "circle") {
+	const SIZE = 96;
+	const ROW = SIZE * 4 + 1;
+	const rgb = [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16));
+	const inside = SHAPES[shape] ?? SHAPES.circle;
+	const figure = (x, y) => (x - 48) ** 2 + (y - 38) ** 2 <= 17 ** 2 || ((x - 48) / 32) ** 2 + ((y - 94) / 32) ** 2 <= 1;
+	const pixels = Buffer.alloc(ROW * SIZE);
+	for (let y = 0; y < SIZE; y++) {
+		for (let x = 0; x < SIZE; x++) {
+			// four samples to a pixel, so the edges are smooth
+			let cover = 0;
+			let lit = 0;
+			for (const [dx, dy] of [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]) {
+				if (!inside(x + dx, y + dy)) continue;
+				cover++;
+				if (figure(x + dx, y + dy)) lit++;
+			}
+			const at = y * ROW + 1 + x * 4;
+			const light = cover ? (lit / cover) * 0.6 : 0;
+			for (let channel = 0; channel < 3; channel++) pixels[at + channel] = Math.round(rgb[channel] + (255 - rgb[channel]) * light);
+			pixels[at + 3] = Math.round((cover / 4) * 255);
+		}
+	}
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(SIZE, 0);
+	header.writeUInt32BE(SIZE, 4);
+	header[8] = 8; // bits to a channel
+	header[9] = 6; // red, green, blue and alpha
+	const png = Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		pngChunk("IHDR", header),
+		pngChunk("IDAT", deflateSync(pixels)),
+		pngChunk("IEND", Buffer.alloc(0)),
+	]);
+	return `data:image/png;base64,${png.toString("base64")}`;
+}
+
+/** who is in any call the pretend account joins: itself, and four others */
+const PEOPLE = [
+	{ id: "77be12", name: "You", self: true, shape: "circle", avatar: pretendAvatar("#7c3aed") },
+	{ id: "a41f0c", name: "Alice", self: false, shape: "circle", avatar: pretendAvatar("#db2777") },
+	{ id: "b52e1d", name: "Bob", self: false, shape: "square", avatar: pretendAvatar("#0891b2", "square") },
+	// no picture: a client draws its own stand-in, in her shape
+	{ id: "c63d2e", name: "Cara Nakamura-Whitfield", self: false, shape: "hexagon", avatar: null },
+	{ id: "d74c3f", name: "Dan", self: false, shape: "squircle", avatar: pretendAvatar("#ca8a04", "squircle") },
+];
+const SELF_ID = PEOPLE[0].id;
+/** the one empty call, so a change of who is in it can be told by identity */
+const NOBODY = [];
+
 /** voice channels where the pretend account may not use the soundboard */
 const NO_SOUNDBOARD = new Set([13]);
 
@@ -92,6 +188,7 @@ const SIGNED_OUT = {
 	soundboard: null,
 	unread: 0,
 	mentions: 0,
+	speaking: [],
 };
 
 /**
@@ -99,7 +196,8 @@ const SIGNED_OUT = {
  * `joinMs` how long a call takes to connect, `soundMs` how long a sound
  * plays, `pingMs` how often clients are pinged, `helloMs` how long a
  * connection has to say hello, and `log` hears a line for everything that
- * happens.
+ * happens. With `reportsPeople` false it is an app from before `people` and
+ * `state.speaking`, which sends neither.
  */
 export async function startMockRefract({
 	file = defaultDiscoveryFile(),
@@ -107,12 +205,17 @@ export async function startMockRefract({
 	soundMs = 2500,
 	pingMs = 15000,
 	helloMs = 5000,
+	reportsPeople = true,
 	log = () => {},
 } = {}) {
 	const token = randomBytes(32).toString("base64url");
 	let state = { ...SIGNED_OUT, signedIn: true };
 	let servers = SERVERS;
 	let sounds = SOUNDS;
+	/** the people in the call: everyone while it is connected, nobody otherwise */
+	let people = NOBODY;
+	/** who is making a noise; they count as talking while in the call, and you while your microphone sends */
+	const noisy = new Set();
 	/** each accepted client, with what it is holding down */
 	const clients = new Map();
 	/** connections that have not said hello yet; each has until helloMs to */
@@ -139,6 +242,14 @@ export async function startMockRefract({
 	});
 
 	const send = (ws, message) => {
+		if (!reportsPeople) {
+			// an app from before people were reported says nothing of them
+			if (message.type === "people") return;
+			if (message.type === "state") {
+				const { speaking: _speaking, ...older } = message.state;
+				message = { ...message, state: older };
+			}
+		}
 		if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
 	};
 	const broadcast = (message) => {
@@ -167,6 +278,20 @@ export async function startMockRefract({
 		const soundboard = connected && next.call.serverId !== null && !NO_SOUNDBOARD.has(next.call.channelId);
 		if (!soundboard || next.call.serverId !== state.soundboard?.serverId) stopSound();
 		next.soundboard = soundboard ? { serverId: next.call.serverId, playingSoundId: playing } : null;
+		// the people come before a state that may name them as talking
+		const inCall = connected ? PEOPLE : NOBODY;
+		if (inCall !== people) {
+			people = inCall;
+			broadcast({ type: "people", people });
+		}
+		// you are heard only while your microphone sends
+		const sending =
+			!next.muted &&
+			!next.deafened &&
+			(next.inputMode === "pushToTalk" ? next.pushToTalkActive : !next.pushToMuteActive);
+		next.speaking = people
+			.filter((person) => noisy.has(person.id) && (person.id !== SELF_ID || sending))
+			.map((person) => person.id);
 		if (JSON.stringify(next) === JSON.stringify(state)) return;
 		state = next;
 		broadcast({ type: "state", state });
@@ -366,6 +491,7 @@ export async function startMockRefract({
 				send(ws, { type: "state", state });
 				send(ws, { type: "channels", servers });
 				send(ws, { type: "sounds", servers: sounds });
+				send(ws, { type: "people", people });
 				return;
 			}
 
@@ -419,6 +545,21 @@ export async function startMockRefract({
 		get clientCount() {
 			return clients.size;
 		},
+		get people() {
+			return people;
+		},
+		/** who is making a noise, by id; see `noisy` */
+		setTalking(ids) {
+			noisy.clear();
+			for (const id of ids) noisy.add(id);
+			setState({});
+		},
+		/** start or stop one person making a noise */
+		toggleTalking(id) {
+			if (noisy.has(id)) noisy.delete(id);
+			else noisy.add(id);
+			setState({});
+		},
 		/** change something as if it had been done in the app's own window */
 		setState,
 		setServers(next) {
@@ -441,9 +582,11 @@ export async function startMockRefract({
 			state = { ...SIGNED_OUT };
 			servers = [];
 			sounds = [];
+			people = NOBODY;
 			broadcast({ type: "state", state });
 			broadcast({ type: "channels", servers });
 			broadcast({ type: "sounds", servers: sounds });
+			broadcast({ type: "people", people });
 		},
 		signIn() {
 			servers = SERVERS;
@@ -494,6 +637,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 	console.log(`Mock Refract is listening on 127.0.0.1:${mock.port}`);
 	console.log(`Wrote ${file}`);
 	console.log("Type: mute | deafen | camera | mode | stream | sound | message | mention | read | leave | signout | signin | quit");
+	console.log("      talk alice | talk bob | talk cara | talk dan | talk me | chatter");
+
+	/** the others talking among themselves, now one and now another, until typed again */
+	let chatter = null;
+	const others = PEOPLE.filter((person) => !person.self).map((person) => person.id);
+	function chat() {
+		const talking = others.filter(() => Math.random() < 0.35);
+		mock.setTalking(talking.length > 0 || Math.random() < 0.5 ? talking : [others[Math.floor(Math.random() * others.length)]]);
+		chatter = setTimeout(chat, 400 + Math.random() * 900);
+	}
 
 	const quit = async () => {
 		await mock.stop();
@@ -504,7 +657,24 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 
 	createInterface({ input: process.stdin }).on("line", (line) => {
 		const { state } = mock;
-		switch (line.trim().toLowerCase()) {
+		const [word, who] = line.trim().toLowerCase().split(/\s+/);
+		if (word === "talk") {
+			const person = PEOPLE.find((each) => (who === "me" ? each.self : each.name.toLowerCase().startsWith(who ?? "")));
+			if (!who || !person) return console.log("talk alice | talk bob | talk cara | talk dan | talk me");
+			if (!state.call) console.log("Nobody is heard outside a call: join a voice channel first.");
+			return mock.toggleTalking(person.id);
+		}
+		if (word === "chatter") {
+			if (chatter) {
+				clearTimeout(chatter);
+				chatter = null;
+				mock.setTalking([]);
+				return console.log("chatter stopped");
+			}
+			if (!state.call) console.log("Nobody is heard outside a call: join a voice channel first.");
+			return chat();
+		}
+		switch (word) {
 			case "mute":
 				return mock.setState({ muted: !state.muted });
 			case "deafen":
@@ -535,10 +705,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 			case "quit":
 			case "exit":
 				return void quit();
+			case undefined:
 			case "":
 				return;
 			default:
 				console.log("mute | deafen | camera | mode | stream | sound | message | mention | read | leave | signout | signin | quit");
+				console.log("talk alice | talk bob | talk cara | talk dan | talk me | chatter");
 		}
 	});
 }

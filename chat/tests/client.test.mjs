@@ -26,6 +26,10 @@ import {
 	savedSoundName,
 	soundItems,
 	soundServerItems,
+	speakingSvg,
+	speakingTitle,
+	SpeakingTracker,
+	talkers,
 	withoutStaleSound,
 } from "../build/refract-core.js";
 import { startMockRefract } from "../tools/mock-refract.mjs";
@@ -98,6 +102,7 @@ describe("with Refract running", () => {
 			soundboard: null,
 			unread: 0,
 			mentions: 0,
+			speaking: [],
 		});
 		assert.deepEqual(
 			client.sounds.map((server) => [server.name, server.sounds.map((sound) => sound.name)]),
@@ -114,6 +119,44 @@ describe("with Refract running", () => {
 				["Friends", ["Hangout"]],
 			],
 		);
+	});
+
+	test("lists the people in the call with their pictures, and who of them is talking", async () => {
+		// nobody outside a call, from an app that does report people
+		assert.equal(client.reportsPeople, true);
+		assert.deepEqual(client.people, []);
+
+		await join(11);
+		await until(client, () => client.people.length === 5, "the people in the call");
+		assert.deepEqual(
+			client.people.map((person) => [person.name, person.self, person.shape, person.avatar === null]),
+			[
+				["You", true, "circle", false],
+				["Alice", false, "circle", false],
+				["Bob", false, "square", false],
+				["Cara Nakamura-Whitfield", false, "hexagon", true],
+				["Dan", false, "squircle", false],
+			],
+		);
+		assert.match(client.people[1].avatar, /^data:image\/png;base64,iVBORw0KGgo/);
+		// 96 pixels square, as the protocol gives a picture
+		const png = Buffer.from(client.people[1].avatar.split(",")[1], "base64");
+		assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [96, 96]);
+
+		mock.setTalking(["c63d2e", "a41f0c"]);
+		// in the order the call lists them
+		await until(client, () => client.state.speaking.length === 2, "two talking");
+		assert.deepEqual(client.state.speaking, ["a41f0c", "c63d2e"]);
+
+		// you are heard only while your microphone sends
+		mock.setTalking(["77be12"]);
+		await until(client, () => client.state.speaking.join() === "77be12", "you talking");
+		await client.send("setMute", { value: true });
+		await until(client, () => client.state.speaking.length === 0, "you muted");
+
+		await client.send("leaveCall", {});
+		await until(client, () => client.people.length === 0 && client.state.call === null, "the call ending");
+		assert.deepEqual(client.state.speaking, []);
 	});
 
 	test("joins a channel, and follows the call as it connects", async () => {
@@ -467,6 +510,27 @@ describe("with Refract running", () => {
 	});
 });
 
+describe("with a Refract from before people were reported", () => {
+	test("says so, and nobody is ever talking", async () => {
+		const file = newFile();
+		const mock = await startMockRefract({ file, joinMs: 30, reportsPeople: false });
+		const client = new RefractClient({ discoveryFile: file, retryMs: 40, clientVersion: "test" });
+		try {
+			client.start();
+			await until(client, () => client.connected && client.sounds.length > 0, "the connection");
+			await client.send("joinChannel", { channelId: 11 });
+			mock.setTalking(["a41f0c"]);
+			await until(client, () => client.state.call?.status === "connected", "the call");
+			assert.equal(client.reportsPeople, false);
+			assert.deepEqual(client.people, []);
+			assert.deepEqual(client.state.speaking, []);
+		} finally {
+			client.stop();
+			await mock.stop();
+		}
+	});
+});
+
 describe("without Refract", () => {
 	test("is offline, and says the app was not found", async () => {
 		const client = new RefractClient({ discoveryFile: newFile(), retryMs: 30 });
@@ -583,6 +647,7 @@ describe("messages from the app", () => {
 			soundboard: null,
 			unread: 0,
 			mentions: 0,
+			speaking: [],
 		});
 
 		// an app from before these fields were added is still a state, with nothing in them
@@ -642,6 +707,131 @@ describe("messages from the app", () => {
 
 		const result = parseServerMessage(JSON.stringify({ type: "result", id: 4, ok: false, error: "made_up" }));
 		assert.deepEqual(result, { type: "result", id: 4, ok: false, error: "failed", message: null });
+	});
+
+	test("people are checked, and a picture is only ever the protocol's PNG", () => {
+		assert.equal(parseServerMessage(JSON.stringify({ type: "people" })), null);
+		const png = "data:image/png;base64,iVBORw0KGgo=";
+		const people = parseServerMessage(
+			JSON.stringify({
+				type: "people",
+				people: [
+					{ id: "a", name: " Alice ", self: false, shape: "circle", avatar: png },
+					{ id: "a", name: "Alice again" },
+					{ id: "b", name: "", self: "yes", shape: "star", avatar: "https://example.com/b.png" },
+					{ id: "c", name: "Cara", self: true, avatar: "data:image/jpeg;base64,AAAA" },
+					{ id: "d", name: "Dan", avatar: `data:image/png;base64,${"A".repeat(70000)}` },
+					{ id: "e", name: "Eve", avatar: 'data:image/png;base64,AA"/><script>' },
+					{ id: "", name: "nobody" },
+					{ id: "x".repeat(65), name: "too long" },
+					{ id: 7, name: "a number" },
+					null,
+				],
+			}),
+		);
+		assert.deepEqual(people.people, [
+			{ id: "a", name: "Alice", self: false, shape: "circle", avatar: png },
+			{ id: "b", name: "Someone", self: false, shape: "circle", avatar: null },
+			{ id: "c", name: "Cara", self: true, shape: "circle", avatar: null },
+			{ id: "d", name: "Dan", self: false, shape: "circle", avatar: null },
+			{ id: "e", name: "Eve", self: false, shape: "circle", avatar: null },
+		]);
+		const many = parseServerMessage(
+			JSON.stringify({ type: "people", people: Array.from({ length: 150 }, (_, index) => ({ id: `p${index}`, name: "P" })) }),
+		);
+		assert.equal(many.people.length, 100);
+
+		const speaking = parseServerMessage(JSON.stringify({ type: "state", state: { speaking: ["a", "a", "", 3, "b", null] } }));
+		assert.deepEqual(speaking.state.speaking, ["a", "b"]);
+		assert.deepEqual(parseServerMessage(JSON.stringify({ type: "state", state: { speaking: "a" } })).state.speaking, []);
+	});
+});
+
+describe("a Who's Talking key", () => {
+	const person = (id, name, extra = {}) => ({ id, name, self: false, shape: "circle", avatar: null, ...extra });
+	const everyone = new Set(["a", "b", "c", "me"]);
+
+	test("keeps someone a moment after they stop, in the order they began", () => {
+		const tracker = new SpeakingTracker(1000);
+		tracker.update(["b"], everyone, 0);
+		tracker.update(["a", "b"], everyone, 100);
+		// the app lists a before b, but b began first
+		assert.deepEqual(tracker.current(100), ["b", "a"]);
+		assert.equal(tracker.nextChange(), null);
+
+		tracker.update(["a"], everyone, 200);
+		assert.deepEqual(tracker.current(1199), ["b", "a"]);
+		assert.equal(tracker.nextChange(), 1200);
+		// talking again within the moment keeps the place
+		tracker.update(["a", "b"], everyone, 1100);
+		assert.deepEqual(tracker.current(1300), ["b", "a"]);
+		assert.equal(tracker.nextChange(), null);
+
+		tracker.update([], everyone, 2000);
+		assert.deepEqual(tracker.current(2999), ["b", "a"]);
+		assert.deepEqual(tracker.current(3000), []);
+
+		// starting again after the moment is a new start
+		tracker.update(["a"], everyone, 4000);
+		tracker.update(["a", "b"], everyone, 4100);
+		assert.deepEqual(tracker.current(4100), ["a", "b"]);
+	});
+
+	test("forgets at once someone who leaves the call, and never shows someone not in it", () => {
+		const tracker = new SpeakingTracker(1000);
+		tracker.update(["a", "b", "stranger"], everyone, 0);
+		assert.deepEqual(tracker.current(0), ["a", "b"]);
+		tracker.update(["b"], new Set(["b"]), 10);
+		assert.deepEqual(tracker.current(10), ["b"]);
+		tracker.clear();
+		assert.deepEqual(tracker.current(10), []);
+	});
+
+	test("shows the people talking, leaving this user out when asked to", () => {
+		const people = [person("a", "Alice"), person("me", "Me", { self: true }), person("b", "Bob")];
+		assert.deepEqual(
+			talkers(["me", "b", "gone"], people, {}).map((each) => each.name),
+			["Me", "Bob"],
+		);
+		assert.deepEqual(
+			talkers(["me", "b"], people, { hideSelf: true }).map((each) => each.name),
+			["Bob"],
+		);
+	});
+
+	test("is titled with the one name, or how many", () => {
+		assert.equal(speakingTitle([]), null);
+		assert.equal(speakingTitle([person("a", "Alice")]), "Alice");
+		assert.equal(speakingTitle([person("c", "Cara Nakamura-Whitfield")]), "Cara Nakamu…");
+		assert.equal(speakingTitle([person("a", "Alice"), person("b", "Bob")]), "2 talking");
+	});
+
+	test("draws each face in its own shape, its picture or its initials, and how many more past three", () => {
+		const png = "data:image/png;base64,iVBORw0KGgo=";
+		const pictures = (svg) => svg.match(/<image /g)?.length ?? 0;
+		const rings = (svg) => svg.match(/stroke="#1f9d55"/g)?.length ?? 0;
+
+		const one = speakingSvg([person("a", "Alice", { avatar: png })]);
+		assert.equal(pictures(one), 1);
+		assert.equal(rings(one), 1);
+		assert.ok(one.includes(`xlink:href="${png}"`));
+		assert.ok(one.includes('xmlns:xlink="http://www.w3.org/1999/xlink"'));
+		// no clipping or masking, which a key's SVG renderer may not do
+		assert.ok(!/clip|mask/i.test(one));
+
+		const initials = speakingSvg([person("c", "<b>&", { shape: "hexagon" })]);
+		assert.equal(pictures(initials), 0);
+		assert.ok(initials.includes(">&#60;B</text>"));
+		assert.ok(initials.includes("M58.05,4.02"));
+
+		const three = speakingSvg([person("a", "A", { avatar: png }), person("b", "B", { avatar: png }), person("c", "C")]);
+		assert.equal(pictures(three), 2);
+		assert.equal(rings(three), 3);
+
+		const five = speakingSvg(["a", "b", "c", "d", "e"].map((id) => person(id, id, { avatar: png })));
+		assert.equal(pictures(five), 2);
+		assert.equal(rings(five), 2);
+		assert.ok(five.includes(">+3</text>"));
 	});
 });
 
